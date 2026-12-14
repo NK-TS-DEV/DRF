@@ -16,4 +16,4 @@ class Reader(HttpUser):
 
     @task(1)
     def one_book(self):
-        self.client.get(f"/api/v1/book/{random.randint(1, 2000)}/", name="/book/id")
+        self.client.get(f"/api/v1/book/{random.randint(10008, 12007)}/", name="/book/id")
