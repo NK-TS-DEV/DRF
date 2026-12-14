@@ -6,14 +6,14 @@ class Reader(HttpUser):
 
     @task(3)                           # чаще всего листают список
     def books(self):
-        self.client.get(f"/api/v1/booklist?page={random.randint(1, 100)}",
-                        name="/booklist?page")
+        self.client.get(f"/api/books/?page={random.randint(1, 100)}",
+                        name="/api/books/?page")
 
     @task(1)
     def filter_top(self):
-        self.client.get("/api/v1/booklist?min_rating=4&ordering=-avg_rating",
-                        name="/booklist top")
+        self.client.get("/api/books/?min_rating=4&ordering=-avg_rating",
+                        name="/api/books/ top")
 
     @task(1)
     def one_book(self):
-        self.client.get(f"/api/v1/book/{random.randint(10008, 12007)}/", name="/book/id")
+        self.client.get(f"/api/books/{random.randint(10008, 12007)}/", name="/api/books/{id}/")

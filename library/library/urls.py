@@ -28,8 +28,8 @@ urlpatterns = [
     path("api/v1/authors/<int:pk>/", AuthorDetailAPIView.as_view()),
 
     #books
-    path("api/v1/booklist",BookApiView.as_view()),
-    path("api/v1/book/<int:pk>/", BookDetailApiView.as_view()),
+    path("api/books/", BookApiView.as_view(), name="book-list"),
+    path("api/books/<int:pk>/", BookDetailApiView.as_view(), name="book-detail"),
 
     #review
     path("api/v1/reviewlist",ReviewAPIList.as_view()),

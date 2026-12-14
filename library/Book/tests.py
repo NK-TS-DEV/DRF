@@ -1,12 +1,11 @@
-from django.test import TestCase
-from django.db import connection
-from django.db.models import Avg
-from django.test.utils import CaptureQueriesContext
-from rest_framework.test import APITestCase
+from rest_framework.test import APIRequestFactory, APITestCase
 
 from authors.models import Author
 from Book.models import Book
+from Book.views import NaiveBookApiView
 from Review.models import Review
+
+PAGE_SIZE = 20
 
 
 class BookListQueriesTest(APITestCase):
@@ -18,22 +17,27 @@ class BookListQueriesTest(APITestCase):
         Review.objects.bulk_create(
             [Review(book=b, rating=r) for b in books for r in (3, 4, 5)])
 
-    def test_optimized_list_max_3_queries(self):
-        """Оптимизированный эндпоинт: ≤ 3 запроса на страницу из 20 книг."""
-        with CaptureQueriesContext(connection) as ctx:
-            response = self.client.get("/api/v1/booklist")
+    def test_optimized_list_queries(self):
+        """GET /api/books/: ровно 2 запроса — COUNT для пагинации + SELECT с JOIN и агрегатами."""
+        with self.assertNumQueries(2):
+            response = self.client.get("/api/books/")
 
         self.assertEqual(response.status_code, 200)
-        self.assertEqual(len(response.data["results"]), 20)
-        print(f"\noptimized: {len(ctx)} запросов")
-        self.assertLessEqual(len(ctx), 3)
+        self.assertEqual(len(response.data["results"]), PAGE_SIZE)
+        first = response.data["results"][0]
+        self.assertEqual(first["reviews_count"], 3)
+        self.assertEqual(first["avg_rating"], 4.0)
 
-    def test_naive_version_makes_40_plus_queries(self):
-        with CaptureQueriesContext(connection) as ctx:
-            for book in Book.objects.all()[:20]:
-                book.author.name                                   # +1 запрос
-                book.reviews.count()                               # +1
-                book.reviews.aggregate(Avg("rating"))              # +1
+    def test_naive_list_queries(self):
+        """Тот же список без оптимизаций: 2 + 3 запроса на каждую книгу (N+1)."""
+        request = APIRequestFactory().get("/api/books/")
 
-        print(f"naive: {len(ctx)} запросов")
-        self.assertGreater(len(ctx), 40)
+        with self.assertNumQueries(2 + 3 * PAGE_SIZE):  # 62
+            response = NaiveBookApiView.as_view()(request)
+            response.render()
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(len(response.data["results"]), PAGE_SIZE)
+        first = response.data["results"][0]
+        self.assertEqual(first["reviews_count"], 3)
+        self.assertEqual(first["avg_rating"], 4.0)
