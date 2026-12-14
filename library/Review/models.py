@@ -13,7 +13,15 @@ class Review(models.Model):
         verbose_name="Rating")
     created = models.DateTimeField(auto_now_add=True, verbose_name="Created")
 
-
+    class Meta:
+        constraints = [
+            # Валидаторы работают только в full_clean()/сериализаторах.
+            # bulk_create(), .update() и сырой SQL их обходят — CHECK в БД ловит всё.
+            models.CheckConstraint(
+                condition=models.Q(rating__gte=1, rating__lte=5),
+                name="review_rating_between_1_and_5",
+            ),
+        ]
 
     def __str__(self):
         return f"{self.book} - {self.rating}"

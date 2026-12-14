@@ -12,7 +12,7 @@ docker compose up -d --build
 
 docker compose exec web python manage.py migrate
 docker compose exec web python manage.py seed_books --mode optimized   # 2000 книг, 10000 отзывов
-docker compose exec web python manage.py test Book
+docker compose exec web python manage.py test Book Review
 ```
 
 API: <http://localhost:8000/api/books/>
@@ -34,7 +34,7 @@ pip install -r requirements.txt
 cd library                           # здесь manage.py
 python manage.py migrate
 python manage.py seed_books --mode optimized
-python manage.py test Book
+python manage.py test Book Review
 python manage.py runserver           # порт 8000 должен быть свободен (docker compose stop web)
 ```
 
@@ -58,6 +58,16 @@ python manage.py runserver           # порт 8000 должен быть св�
 | `year` | `?year=2020` | год публикации |
 | `search` | `?search=Книга` | поиск по названию |
 | `ordering` | `?ordering=-avg_rating` | сортировка: `title`, `publish_date`, `reviews_count`, `avg_rating` (`-` — по убыванию) |
+
+Особенности фильтров и сортировки:
+
+- `min_rating` / `max_rating` фильтруют по агрегату `AVG`, поэтому в SQL это `HAVING`, а не `WHERE`.
+  Книги **без отзывов** (`avg_rating = null`) в такие выборки не попадают.
+- Книги без отзывов при сортировке по `avg_rating` **всегда в конце** — и при `-avg_rating`, и при `avg_rating`.
+  В Postgres `NULL` по умолчанию идёт первым при `DESC`, поэтому используется `NullsLastOrderingFilter`
+  (`Book/filter.py`): `F(field).desc(nulls_last=True)`.
+- К любой сортировке добавляется `id` как тай-брейкер: у многих книг одинаковый рейтинг, и без уникального
+  ключа одна книга могла бы попасть на две страницы.
 
 ## Примеры запросов
 
@@ -137,17 +147,52 @@ Book.objects.select_related("author").annotate(
 ### Как это проверяется
 
 `Book/tests.py` фиксирует **точное** число запросов через `assertNumQueries` — тест упадёт и при регрессе
-(кто-то убрал `select_related`), и при неожиданном изменении в обратную сторону:
+(кто-то убрал `select_related`), и при неожиданном изменении в обратную сторону.
 
-- `test_optimized_list_queries` — реальный эндпоинт `GET /api/books/`, ровно **2** запроса;
-- `test_naive_list_queries` — `NaiveBookApiView` (тот же ответ, без оптимизаций), ровно **62** запроса.
+Тестовые данные — 30 книг в 4 группах: avg 4.67, avg 4.00 (граница для `min_rating=4`), avg 2.00 и без отзывов (`null`).
+
+| Тест | Что проверяет |
+|---|---|
+| `test_optimized_list_queries` | `GET /api/books/` — ровно **2** запроса |
+| `test_naive_list_queries` | `NaiveBookApiView` (тот же ответ, без оптимизаций) — ровно **62** запроса |
+| `test_min_rating_filters_by_aggregate` | `?min_rating=4` — 20 книг (граница 4.00 включена), все `avg ≥ 4`, по-прежнему **2** запроса |
+| `test_max_rating_excludes_books_without_reviews` | `?max_rating=3` — только avg 2.00, книги с `null` не попадают |
+| `test_ordering_by_avg_rating_desc_nulls_last` | `?ordering=-avg_rating` — по убыванию, `null` в конце, **2** запроса |
+| `test_ordering_by_avg_rating_asc_nulls_last` | `?ordering=avg_rating` — по возрастанию, `null` в конце |
+| `test_ordering_is_stable_across_pages` | все 30 книг на страницах ровно по одному разу |
+
+`Review/tests.py` — CHECK-constraint рейтинга (см. ниже).
 
 `NaiveBookApiView` намеренно не подключён в `urls.py`: медленный эндпоинт не должен быть доступен снаружи,
 тест вызывает его напрямую через `APIRequestFactory`.
 
 ```bash
-python manage.py test Book -v 2
+python manage.py test Book Review -v 2
 ```
+
+## Целостность данных: рейтинг 1–5
+
+Валидаторы `MinValueValidator`/`MaxValueValidator` срабатывают только в сериализаторах и `full_clean()`.
+`bulk_create()` (его использует `seed_books`), `.update()` и сырой SQL их **обходят**. Поэтому ограничение
+продублировано в самой БД (`Review/migrations/0002_review_rating_check.py`):
+
+```python
+class Meta:
+    constraints = [
+        models.CheckConstraint(
+            condition=models.Q(rating__gte=1, rating__lte=5),   # в Django 6 — condition=, не check=
+            name="review_rating_between_1_and_5",
+        ),
+    ]
+```
+
+```sql
+ALTER TABLE "Review_review" ADD CONSTRAINT "review_rating_between_1_and_5"
+    CHECK (("rating" >= 1 AND "rating" <= 5));
+```
+
+Тесты `Review/tests.py` проверяют, что `bulk_create(rating=0|6)` и `.update(rating=10)` падают с `IntegrityError`,
+а границы 1 и 5 проходят.
 
 ## Нагрузочное тестирование (Locust)
 
