@@ -1,0 +1,40 @@
+# ── Секреты и окружение ─────────────────────────────
+# .env содержит SECRET_KEY и пароль БД — никогда не коммитим.
+# Шаблон без секретов (.env.example) коммитить можно и нужно.
+.env
+.env.*
+!.env.example
+
+# ── Виртуальное окружение ───────────────────────────
+.venv/
+venv/
+env/
+
+# ── Python ──────────────────────────────────────────
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# ── Django ──────────────────────────────────────────
+*.log
+db.sqlite3
+db.sqlite3-journal
+/library/media/
+/library/staticfiles/
+
+# ── IDE ─────────────────────────────────────────────
+.idea/
+.vscode/
+
+# ── Obsidian (настройки хранилища, если открыть notes/ как vault) ──
+.obsidian/
+
+# ── ОС ──────────────────────────────────────────────
+.DS_Store
+Thumbs.db
+*:Zone.Identifier
