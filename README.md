@@ -1,95 +1,97 @@
 # DRF Book Catalog
 
-API каталога книг: список с пагинацией, фильтрами, поиском и сортировкой, без N+1 запросов.
+A book catalog API with pagination, filtering, search, sorting, and query-optimized data access.
 
-Стек: Django 6.1, DRF, django-filter, PostgreSQL 15, Redis, Docker Compose.
+**Stack:** Django 6.1, Django REST Framework, django-filter, PostgreSQL 15, Redis, and Docker Compose.
 
-## Быстрый старт (Docker)
+## Quick Start with Docker
 
 ```bash
-cp .env.example .env                 # значения по умолчанию работают сразу
+cp .env.example .env
 docker compose up -d --build
 
 docker compose exec web python manage.py migrate
-docker compose exec web python manage.py seed_books --mode optimized   # 2000 книг, 10000 отзывов
+docker compose exec web python manage.py seed_books --mode optimized   # 2,000 books, 10,000 reviews
 docker compose exec web python manage.py test Book Review
 ```
 
 API: <http://localhost:8000/api/books/>
 
-| Сервис | Порт на хосте | Примечание |
-|---|---|---|
-| web (Django) | `8000` | |
-| db (PostgreSQL) | `5434` | не 5432, чтобы не конфликтовать с локально установленным Postgres |
-| redis | `6379` | |
+| Service | Host port | Notes |
+|---|---:|---|
+| `web` (Django) | `8000` | |
+| `db` (PostgreSQL) | `5434` | Avoids a conflict with a local PostgreSQL installation |
+| `redis` | `6379` | |
 
-## Локальный запуск (без контейнера web)
+## Local Setup Without the Web Container
 
 ```bash
 cp .env.example .env
-docker compose up -d db redis        # только БД и Redis
-python -m venv .venv && source .venv/bin/activate
+docker compose up -d db redis
+
+python -m venv .venv
+source .venv/bin/activate
 pip install -r requirements.txt
 
-cd library                           # здесь manage.py
+cd library
 python manage.py migrate
 python manage.py seed_books --mode optimized
 python manage.py test Book Review
-python manage.py runserver           # порт 8000 должен быть свободен (docker compose stop web)
+python manage.py runserver
 ```
 
-`.env` лежит в корне репозитория. На хосте Django ходит в `localhost:5434`, в контейнере web — в `db:5432`
-(переопределено в `environment` в `docker-compose.yml`).
+The `.env` file belongs in the repository root. Django uses `localhost:5434` on the host and `db:5432` inside the web container. The container hostname and port are overridden through `environment` in `docker-compose.yml`.
 
-## Эндпоинты
+## API Endpoints
 
-| Метод | Путь | Описание |
+| Method | Path | Description |
 |---|---|---|
-| GET | `/api/books/` | список книг, по 20 на страницу |
-| GET, PUT, PATCH, DELETE | `/api/books/<id>/` | одна книга |
+| `GET` | `/api/books/` | Paginated book list |
+| `GET`, `PUT`, `PATCH`, `DELETE` | `/api/books/<id>/` | Retrieve or modify a book |
 
-Параметры списка:
+### List Parameters
 
-| Параметр | Пример | Что делает |
+| Parameter | Example | Description |
 |---|---|---|
-| `page` | `?page=2` | номер страницы |
-| `author` | `?author=1` | книги автора по id |
-| `min_rating`, `max_rating` | `?min_rating=4` | фильтр по среднему рейтингу |
-| `year` | `?year=2020` | год публикации |
-| `search` | `?search=Книга` | поиск по названию |
-| `ordering` | `?ordering=-avg_rating` | сортировка: `title`, `publish_date`, `reviews_count`, `avg_rating` (`-` — по убыванию) |
+| `page` | `?page=2` | Page number |
+| `author` | `?author=1` | Filter by author ID |
+| `min_rating`, `max_rating` | `?min_rating=4` | Filter by average rating |
+| `year` | `?year=2020` | Filter by publication year |
+| `search` | `?search=Book` | Search by title |
+| `ordering` | `?ordering=-avg_rating` | Sort by `title`, `publish_date`, `reviews_count`, or `avg_rating`; prefix with `-` for descending order |
 
-Особенности фильтров и сортировки:
+### Filtering and Sorting Notes
 
-- `min_rating` / `max_rating` фильтруют по агрегату `AVG`, поэтому в SQL это `HAVING`, а не `WHERE`.
-  Книги **без отзывов** (`avg_rating = null`) в такие выборки не попадают.
-- Книги без отзывов при сортировке по `avg_rating` **всегда в конце** — и при `-avg_rating`, и при `avg_rating`.
-  В Postgres `NULL` по умолчанию идёт первым при `DESC`, поэтому используется `NullsLastOrderingFilter`
-  (`Book/filter.py`): `F(field).desc(nulls_last=True)`.
-- К любой сортировке добавляется `id` как тай-брейкер: у многих книг одинаковый рейтинг, и без уникального
-  ключа одна книга могла бы попасть на две страницы.
+- `min_rating` and `max_rating` filter an `AVG` aggregate, so the query uses `HAVING` rather than `WHERE`.
+- Books without reviews have `avg_rating = null` and do not match rating filters.
+- Books without reviews are always sorted last, both for `ordering=-avg_rating` and `ordering=avg_rating`.
+- PostgreSQL places `NULL` before other values in descending order by default, so `NullsLastOrderingFilter` in `Book/filter.py` applies `F(field).desc(nulls_last=True)`.
+- Every sort includes `id` as a tie-breaker. Because many books can have the same rating, a stable unique key prevents books from shifting between pages.
 
-## Примеры запросов
+## Request Examples
 
 ```bash
-# список (страница 1, по 20)
+# First page, 20 books per page
 curl "http://localhost:8000/api/books/"
 
-# вторая страница
+# Second page
 curl "http://localhost:8000/api/books/?page=2"
 
-# фильтр по автору, рейтингу и году
+# Filter by author, rating, and year
 curl "http://localhost:8000/api/books/?author=1&min_rating=4&year=2020"
 
-# поиск по названию + сортировка по рейтингу (кириллицу кодирует --data-urlencode)
-curl -G "http://localhost:8000/api/books/" --data-urlencode "search=Книга" --data-urlencode "ordering=-avg_rating"
+# Search and sort by average rating
+curl -G "http://localhost:8000/api/books/" \
+  --data-urlencode "search=Book" \
+  --data-urlencode "ordering=-avg_rating"
 
-# одна книга: id берём из списка — после повторного seed_books id не начинаются с 1
-ID=$(curl -s "http://localhost:8000/api/books/" | python3 -c "import sys, json; print(json.load(sys.stdin)['results'][0]['id'])")
+# Retrieve one book
+ID=$(curl -s "http://localhost:8000/api/books/" \
+  | python3 -c "import sys, json; print(json.load(sys.stdin)['results'][0]['id'])")
 curl "http://localhost:8000/api/books/$ID/"
 ```
 
-Ответ списка:
+Example list response:
 
 ```json
 {
@@ -99,9 +101,9 @@ curl "http://localhost:8000/api/books/$ID/"
   "results": [
     {
       "id": 10008,
-      "title": "Книга 0",
+      "title": "Book 0",
       "publish_date": null,
-      "author": {"id": 568, "name": "Автор 59", "bio": ""},
+      "author": {"id": 568, "name": "Author 59", "bio": ""},
       "reviews_count": 5,
       "avg_rating": 2.6
     }
@@ -109,78 +111,77 @@ curl "http://localhost:8000/api/books/$ID/"
 }
 ```
 
-## Оптимизация: до / после
+## Performance: Before and After
 
-Данные: 100 авторов, 2000 книг, 10 000 отзывов (`seed_books`).
+Test data: 100 authors, 2,000 books, and 10,000 reviews created by `seed_books`.
 
-| Что | До | После |
-|---|---|---|
-| `seed_books` — наполнение БД | 12 100 запросов, 26.5 с | 13 запросов, 0.58 с |
-| `GET /api/books/` — страница из 20 книг | **62 запроса**, ~55 мс | **2 запроса**, ~9 мс |
+| Operation | Before | After |
+|---|---:|---:|
+| `seed_books` | 12,100 queries, 26.5 s | 13 queries, 0.58 s |
+| `GET /api/books/` (20 books) | **62 queries**, about 55 ms | **2 queries**, about 9 ms |
 
-Время — медиана 10 запросов на локальной машине (WSL2 + Postgres в Docker), ориентир, а не бенчмарк.
+Timing values are the median of 10 runs on a local WSL2 environment with PostgreSQL in Docker. They are indicative, not a benchmark.
 
-### Что изменено
+### What Changed
 
-**Наполнение БД** — `seed_books --mode naive` vs `--mode optimized`:
-- `create()` в цикле (один `INSERT` на объект) → `bulk_create(batch_size=1000)`;
-- всё в `transaction.atomic()` — один коммит вместо тысяч.
+**Database seeding:** `seed_books --mode naive` versus `--mode optimized`
 
-**Список книг** — N+1 → 2 запроса:
+- Repeated `create()` calls (one `INSERT` per object) were replaced with `bulk_create(batch_size=1000)`.
+- All seeding work is wrapped in `transaction.atomic()`, replacing thousands of commits with one commit.
+
+**Book list:** N+1 queries reduced to 2 queries
 
 ```python
-# до: NaiveBookApiView — на каждую книгу +3 запроса
-#   book.author                         → SELECT автора
-#   book.reviews.count()                → SELECT COUNT(*)
-#   book.reviews.aggregate(Avg(...))    → SELECT AVG(...)
-# итого: COUNT для пагинации + SELECT книг + 3 × 20 = 62
+# Before: NaiveBookApiView adds up to 3 queries per book
+# book.author                         -> SELECT author
+# book.reviews.count()                -> SELECT COUNT(*)
+# book.reviews.aggregate(Avg(...))    -> SELECT AVG(...)
+# Total: pagination count + books + 3 x 20 = 62 queries
 
-# после: BookApiView
+# After: BookApiView
 Book.objects.select_related("author").annotate(
     reviews_count=Count("reviews"),
     avg_rating=Avg("reviews__rating"),
 )
-# 1) SELECT COUNT(*) — для пагинации
-# 2) SELECT книги + JOIN автора + COUNT/AVG через GROUP BY — один запрос
+# 1) SELECT COUNT(*) for pagination
+# 2) SELECT books with author JOIN and COUNT/AVG in one GROUP BY query
 ```
 
-### Как это проверяется
+### How It Is Tested
 
-`Book/tests.py` фиксирует **точное** число запросов через `assertNumQueries` — тест упадёт и при регрессе
-(кто-то убрал `select_related`), и при неожиданном изменении в обратную сторону.
+`Book/tests.py` fixes the exact query count with `assertNumQueries`. A query regression causes the test to fail whether queries increase or decrease unexpectedly.
 
-Тестовые данные — 30 книг в 4 группах: avg 4.67, avg 4.00 (граница для `min_rating=4`), avg 2.00 и без отзывов (`null`).
+Test data contains 30 books in four groups: average 4.67, average 4.00 (the `min_rating=4` boundary), average 2.00, and no reviews (`null`).
 
-| Тест | Что проверяет |
+| Test | What It Verifies |
 |---|---|
-| `test_optimized_list_queries` | `GET /api/books/` — ровно **2** запроса |
-| `test_naive_list_queries` | `NaiveBookApiView` (тот же ответ, без оптимизаций) — ровно **62** запроса |
-| `test_min_rating_filters_by_aggregate` | `?min_rating=4` — 20 книг (граница 4.00 включена), все `avg ≥ 4`, по-прежнему **2** запроса |
-| `test_max_rating_excludes_books_without_reviews` | `?max_rating=3` — только avg 2.00, книги с `null` не попадают |
-| `test_ordering_by_avg_rating_desc_nulls_last` | `?ordering=-avg_rating` — по убыванию, `null` в конце, **2** запроса |
-| `test_ordering_by_avg_rating_asc_nulls_last` | `?ordering=avg_rating` — по возрастанию, `null` в конце |
-| `test_ordering_is_stable_across_pages` | все 30 книг на страницах ровно по одному разу |
+| `test_optimized_list_queries` | `GET /api/books/` executes exactly **2 queries** |
+| `test_naive_list_queries` | `NaiveBookApiView` returns the same data without optimizations in exactly **62 queries** |
+| `test_min_rating_filters_by_aggregate` | `?min_rating=4` returns 20 books, includes the 4.00 boundary, and uses **2 queries** |
+| `test_max_rating_excludes_books_without_reviews` | `?max_rating=3` returns only 2.00 averages and excludes `null` ratings |
+| `test_ordering_by_avg_rating_desc_nulls_last` | `?ordering=-avg_rating` is descending and places `null` last in **2 queries** |
+| `test_ordering_by_avg_rating_asc_nulls_last` | `?ordering=avg_rating` is ascending and places `null` last |
+| `test_ordering_is_stable_across_pages` | All 30 books appear exactly once across pages |
 
-`Review/tests.py` — CHECK-constraint рейтинга (см. ниже).
+`Review/tests.py` covers the rating database constraint.
 
-`NaiveBookApiView` намеренно не подключён в `urls.py`: медленный эндпоинт не должен быть доступен снаружи,
-тест вызывает его напрямую через `APIRequestFactory`.
+`NaiveBookApiView` is intentionally not registered in `urls.py`: the slow endpoint should not be publicly accessible. Tests invoke it directly through `APIRequestFactory`.
 
 ```bash
 python manage.py test Book Review -v 2
 ```
 
-## Целостность данных: рейтинг 1–5
+## Data Integrity: Ratings from 1 to 5
 
-Валидаторы `MinValueValidator`/`MaxValueValidator` срабатывают только в сериализаторах и `full_clean()`.
-`bulk_create()` (его использует `seed_books`), `.update()` и сырой SQL их **обходят**. Поэтому ограничение
-продублировано в самой БД (`Review/migrations/0002_review_rating_check.py`):
+`MinValueValidator` and `MaxValueValidator` run in serializers and `full_clean()`. `bulk_create()` (used by `seed_books`), `.update()`, and raw SQL bypass these validators.
+
+The rating limit is therefore enforced in PostgreSQL with a database constraint in `Review/migrations/0002_review_rating_check.py`:
 
 ```python
 class Meta:
     constraints = [
         models.CheckConstraint(
-            condition=models.Q(rating__gte=1, rating__lte=5),   # в Django 6 — condition=, не check=
+            condition=models.Q(rating__gte=1, rating__lte=5),
             name="review_rating_between_1_and_5",
         ),
     ]
@@ -191,10 +192,9 @@ ALTER TABLE "Review_review" ADD CONSTRAINT "review_rating_between_1_and_5"
     CHECK (("rating" >= 1 AND "rating" <= 5));
 ```
 
-Тесты `Review/tests.py` проверяют, что `bulk_create(rating=0|6)` и `.update(rating=10)` падают с `IntegrityError`,
-а границы 1 и 5 проходят.
+The tests in `Review/tests.py` verify that `bulk_create(rating=0|6)` and `.update(rating=10)` raise `IntegrityError`, while ratings 1 and 5 are accepted.
 
-## Нагрузочное тестирование (Locust)
+## Load Testing with Locust
 
 ```bash
 cd library
@@ -202,5 +202,4 @@ locust -f locustfile.py --host http://localhost:8000
 # UI: http://localhost:8089
 ```
 
-> `one_book` запрашивает случайные id в диапазоне из `locustfile.py`. После повторного `seed_books`
-> id меняются — поправь диапазон под текущие данные.
+> `one_book` requests random IDs in the range configured in `locustfile.py`. After rerunning `seed_books`, IDs may change, so update the range to match the current data.
